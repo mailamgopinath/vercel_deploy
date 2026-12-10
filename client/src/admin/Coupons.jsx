@@ -1,125 +1,130 @@
 // /admin/coupons -- discount codes customers type in the cart.
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { Pencil, Plus, TicketPercent, Trash2 } from "lucide-react";
 import api, { errorMessage } from "../api";
+import { useApi } from "./lib/useApi";
+import { applyServerErrors, couponSchema } from "./lib/schemas";
+import { date, dayKey, rupees } from "./lib/format";
+import PageHeader from "./components/PageHeader";
+import DataTable from "./components/DataTable";
+import SearchBar from "./components/SearchBar";
+import StatusBadge from "./components/StatusBadge";
+import EmptyState from "./components/EmptyState";
+import Modal from "./components/Modal";
+import FormInput from "./components/FormInput";
+import FormSelect from "./components/FormSelect";
+import LoadingSpinner from "./components/LoadingSpinner";
+import { useToast } from "./components/ToastNotification";
+import { useConfirm } from "./components/ConfirmationModal";
 
-const emptyForm = { code: "", discount_percent: "", min_order: "0", max_uses: "", expires_at: "", active: "1" };
+const emptyValues = { code: "", discount_percent: "", min_order: "0", max_uses: "", expires_at: "", active: "1" };
 
-function Coupons() {
-  const [coupons, setCoupons] = useState([]);
-  const [form, setForm] = useState(emptyForm);
-  const [editingId, setEditingId] = useState(null); // null = adding a new coupon
-  const [error, setError] = useState("");
+function CouponForm({ coupon, onClose, onSaved }) {
+  const toast = useToast();
+  const [formError, setFormError] = useState("");
+  const { register, handleSubmit, setError, formState: { errors, isSubmitting } } = useForm({
+    resolver: zodResolver(couponSchema),
+    defaultValues: coupon
+      ? {
+          code: coupon.code,
+          discount_percent: String(coupon.discount_percent),
+          min_order: String(coupon.min_order),
+          max_uses: coupon.max_uses === null ? "" : String(coupon.max_uses),
+          expires_at: coupon.expires_at ? dayKey(coupon.expires_at) : "",
+          active: coupon.active ? "1" : "0",
+        }
+      : emptyValues,
+  });
 
-  function load() {
-    api.get("/admin/coupons").then((response) => setCoupons(response.data));
-  }
-  useEffect(load, []);
-
-  function change(event) {
-    setForm({ ...form, [event.target.name]: event.target.value });
-  }
-
-  function startEdit(coupon) {
-    setEditingId(coupon.id);
-    setForm({
-      code: coupon.code,
-      discount_percent: String(coupon.discount_percent),
-      min_order: String(coupon.min_order),
-      max_uses: coupon.max_uses === null ? "" : String(coupon.max_uses),
-      expires_at: coupon.expires_at ? coupon.expires_at.slice(0, 10) : "",
-      active: String(coupon.active),
-    });
-    setError("");
-  }
-
-  function reset() {
-    setEditingId(null);
-    setForm(emptyForm);
-    setError("");
-  }
-
-  async function save(event) {
-    event.preventDefault();
-    setError("");
+  async function save(values) {
+    setFormError("");
     try {
-      if (editingId) {
-        await api.put(`/admin/coupons/${editingId}`, form);
-      } else {
-        await api.post("/admin/coupons", form);
-      }
-      reset();
-      load();
+      if (coupon) await api.put(`/admin/coupons/${coupon.id}`, values);
+      else await api.post("/admin/coupons", values);
+      toast.success(coupon ? "Coupon updated" : "Coupon added");
+      await onSaved();
+      onClose();
     } catch (err) {
-      setError(errorMessage(err));
+      applyServerErrors(err, setError);
+      setFormError(errorMessage(err));
     }
   }
 
+  const error = (field) => errors[field]?.message;
+
+  return (
+    <Modal title={coupon ? "Edit coupon" : "Add coupon"} onClose={onClose}>
+      <form onSubmit={handleSubmit(save)} noValidate>
+        {formError && <div className="adm-alert error" role="alert">{formError}</div>}
+        <div className="adm-fields-2">
+          <FormInput label="Code" required placeholder="SAVE10" error={error("code")} {...register("code")} />
+          <FormInput label="Discount (%)" required type="number" min="1" max="90" placeholder="10" error={error("discount_percent")} {...register("discount_percent")} />
+          <FormInput label="Minimum order (₹)" required type="number" min="0" error={error("min_order")} {...register("min_order")} />
+          <FormInput label="Max uses" type="number" min="1" placeholder="Unlimited" error={error("max_uses")} {...register("max_uses")} />
+          <FormInput label="Expires on" type="date" hint="Leave empty for no expiry." error={error("expires_at")} {...register("expires_at")} />
+          <FormSelect label="Status" options={[["1", "Active"], ["0", "Inactive"]]} {...register("active")} />
+        </div>
+        <div className="adm-modal-actions">
+          <button type="button" className="adm-btn" onClick={onClose}>Cancel</button>
+          <button type="submit" className="adm-btn primary" disabled={isSubmitting}>
+            {isSubmitting && <LoadingSpinner size={15} label="Saving" />} {coupon ? "Save changes" : "Add coupon"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function Coupons() {
+  const { data, loading, error, reload } = useApi("/admin/coupons");
+  const [search, setSearch] = useState("");
+  const [editing, setEditing] = useState(undefined); // undefined = closed, null = new
+  const toast = useToast();
+  const confirm = useConfirm();
+
   async function remove(coupon) {
-    if (!window.confirm(`Delete coupon ${coupon.code}?`)) return;
-    await api.delete(`/admin/coupons/${coupon.id}`);
-    load();
+    if (!(await confirm({ title: `Delete coupon ${coupon.code}?`, message: "Customers won't be able to use it any more.", confirmLabel: "Delete", danger: true }))) return;
+    try {
+      await api.delete(`/admin/coupons/${coupon.id}`);
+      toast.success("Coupon deleted");
+      await reload();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
   }
+
+  const shown = (data || []).filter((c) => c.code.toLowerCase().includes(search.trim().toLowerCase()));
+  const addButton = <button type="button" className="adm-btn primary" onClick={() => setEditing(null)}><Plus size={16} /> Add coupon</button>;
+
+  const columns = [
+    { key: "code", header: "Code", sort: (c) => c.code, render: (c) => <code className="adm-code">{c.code}</code> },
+    { key: "discount", header: "Discount", sort: (c) => c.discount_percent, render: (c) => `${c.discount_percent}%` },
+    { key: "min", header: "Min order", sort: (c) => c.min_order, render: (c) => rupees(c.min_order) },
+    { key: "used", header: "Used", sort: (c) => c.used_count, render: (c) => <>{c.used_count}{c.max_uses !== null && ` / ${c.max_uses}`}</> },
+    { key: "expires", header: "Expires", render: (c) => (c.expires_at ? date(c.expires_at) : "Never") },
+    { key: "status", header: "Status", render: (c) => <StatusBadge status={c.active ? "active" : "inactive"} label={c.active ? "Active" : "Inactive"} /> },
+    {
+      key: "actions", header: "Actions", align: "right",
+      render: (c) => (
+        <div className="adm-row-actions">
+          <button type="button" className="adm-icon-btn" title="Edit" aria-label={`Edit ${c.code}`} onClick={() => setEditing(c)}><Pencil size={16} /></button>
+          <button type="button" className="adm-icon-btn danger" title="Delete" aria-label={`Delete ${c.code}`} onClick={() => remove(c)}><Trash2 size={16} /></button>
+        </div>
+      ),
+    },
+  ];
 
   return (
     <>
-      <h1>Coupons</h1>
-
-      <form className="adm-panel adm-form" onSubmit={save}>
-        <h2 className="wide">{editingId ? "Edit coupon" : "Add coupon"}</h2>
-        {error && <p className="adm-error wide">{error}</p>}
-        <label>Code
-          <input name="code" value={form.code} onChange={change} placeholder="SAVE10" required />
-        </label>
-        <label>Discount (%)
-          <input name="discount_percent" type="number" min="1" max="90" value={form.discount_percent} onChange={change} required />
-        </label>
-        <label>Minimum order (₹)
-          <input name="min_order" type="number" min="0" value={form.min_order} onChange={change} />
-        </label>
-        <label>Max uses
-          <input name="max_uses" type="number" min="1" value={form.max_uses} onChange={change} placeholder="Unlimited" />
-        </label>
-        <label>Expires on
-          <input name="expires_at" type="date" value={form.expires_at} onChange={change} />
-        </label>
-        <label>Status
-          <select name="active" value={form.active} onChange={change}>
-            <option value="1">Active</option>
-            <option value="0">Inactive</option>
-          </select>
-        </label>
-        <div className="adm-form-actions">
-          <button type="submit" className="adm-btn primary">{editingId ? "Save changes" : "Add coupon"}</button>
-          {editingId && <button type="button" className="adm-btn" onClick={reset}>Cancel</button>}
-        </div>
-      </form>
-
-      <div className="adm-panel adm-table-wrap">
-        <table className="adm-table">
-          <thead>
-            <tr><th>Code</th><th>Discount</th><th>Min order</th><th>Used</th><th>Expires</th><th>Status</th><th>Actions</th></tr>
-          </thead>
-          <tbody>
-            {coupons.map((c) => (
-              <tr key={c.id}>
-                <td><strong>{c.code}</strong></td>
-                <td>{c.discount_percent}%</td>
-                <td>₹{c.min_order}</td>
-                <td>{c.used_count}{c.max_uses !== null && ` / ${c.max_uses}`}</td>
-                <td>{c.expires_at ? new Date(c.expires_at).toLocaleDateString("en-IN") : "Never"}</td>
-                <td><span className={`adm-badge ${c.active ? "active" : "inactive"}`}>{c.active ? "active" : "inactive"}</span></td>
-                <td>
-                  <div className="adm-actions">
-                    <button type="button" className="adm-btn" onClick={() => startEdit(c)}>Edit</button>
-                    <button type="button" className="adm-btn danger" onClick={() => remove(c)}>Delete</button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {coupons.length === 0 && <p className="adm-empty">No coupons yet.</p>}
+      <PageHeader title="Coupons & Discounts" subtitle="Discount codes customers type in the cart." actions={addButton} />
+      <div className="adm-card">
+        <div className="adm-toolbar"><SearchBar value={search} onChange={setSearch} placeholder="Search codes" /></div>
+        <DataTable columns={columns} rows={shown} loading={loading} error={error} onRetry={reload} resetKey={search}
+          empty={<EmptyState icon={TicketPercent} title="No coupons found" action={addButton} />} />
       </div>
+      {editing !== undefined && <CouponForm coupon={editing} onClose={() => setEditing(undefined)} onSaved={reload} />}
     </>
   );
 }

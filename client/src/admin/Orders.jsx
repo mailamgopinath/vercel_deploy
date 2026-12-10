@@ -1,90 +1,98 @@
-// /admin/orders -- see every order, confirm it, move it along, or cancel it.
-import React, { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import api, { errorMessage } from "../api";
+// /admin/orders -- every order: search, filter, move it along, or cancel it.
+import React, { useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { Eye, FileText, ShoppingCart, XCircle } from "lucide-react";
+import { useApi } from "./lib/useApi";
+import { useOrderStatus } from "./lib/useOrderStatus";
+import { allowedStatuses, date, dayKey, nextStatus, orderStatusLabels, rupees } from "./lib/format";
+import PageHeader from "./components/PageHeader";
+import DataTable from "./components/DataTable";
+import SearchBar from "./components/SearchBar";
+import StatusBadge from "./components/StatusBadge";
+import EmptyState from "./components/EmptyState";
 
-const rupees = (n) => `₹${Number(n).toLocaleString("en-IN")}`;
-
-// For each status: which buttons to show. [label, status to set]
-const nextSteps = {
-  placed: [["Confirm", "confirmed"]],
-  confirmed: [["Mark shipped", "shipped"]],
-  shipped: [["Mark delivered", "delivered"]],
-  delivered: [],
-  cancelled: [],
-};
+const titles = { all: "All Orders", placed: "Pending Orders", delivered: "Completed Orders", cancelled: "Cancelled Orders" };
 
 function Orders() {
-  const [orders, setOrders] = useState([]);
-  const [filter, setFilter] = useState("all");
-  const [error, setError] = useState("");
+  const { data, loading, error, reload } = useApi("/admin/orders");
+  const [params, setParams] = useSearchParams();
+  const filter = params.get("status") || "all";
+  const [search, setSearch] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const { setStatus, busyId } = useOrderStatus(reload);
 
-  function load() {
-    api.get("/admin/orders").then((response) => setOrders(response.data));
-  }
-  useEffect(load, []);
+  const orders = data || [];
+  const query = search.trim().toLowerCase().replace(/^#/, "");
+  const matching = orders
+    .filter((o) => !query || String(o.id) === query || [o.customer_name, o.customer_email].some((v) => v?.toLowerCase().includes(query)))
+    .filter((o) => !from || dayKey(o.created_at) >= from)
+    .filter((o) => !to || dayKey(o.created_at) <= to);
+  const shown = filter === "all" ? matching : matching.filter((o) => o.status === filter);
 
-  async function setStatus(order, status) {
-    if (status === "cancelled" && !window.confirm(`Cancel order #${order.id}? Stock will be returned.`)) return;
-    setError("");
-    try {
-      await api.put(`/admin/orders/${order.id}/status`, { status });
-      load();
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }
+  const tabs = [["all", "All"], ...Object.entries(orderStatusLabels)];
 
-  const shown = filter === "all" ? orders : orders.filter((o) => o.status === filter);
+  const columns = [
+    { key: "id", header: "Order ID", sort: (o) => o.id, render: (o) => <Link className="adm-link" to={`/admin/orders/${o.id}`}>#{o.id}</Link> },
+    {
+      key: "customer", header: "Customer", sort: (o) => o.customer_name,
+      render: (o) => <><Link to={`/admin/customers/${o.user_id}`}>{o.customer_name}</Link><small className="adm-sub">{o.customer_email}</small></>,
+    },
+    { key: "date", header: "Order date", sort: (o) => new Date(o.created_at).getTime(), render: (o) => <span className="nowrap">{date(o.created_at)}</span> },
+    { key: "total", header: "Total", align: "right", sort: (o) => Number(o.total), render: (o) => rupees(o.total) },
+    {
+      key: "payment", header: "Payment",
+      render: (o) => <><StatusBadge status={o.payment_status} label={o.payment_status} /><small className="adm-sub">{o.payment_method === "razorpay" ? "Online" : "Cash on delivery"}</small></>,
+    },
+    { key: "status", header: "Order status", sort: (o) => o.status, render: (o) => <StatusBadge status={o.status} /> },
+    {
+      key: "actions", header: "Actions", align: "right",
+      render: (o) => {
+        const next = nextStatus(o.status);
+        return (
+          <div className="adm-row-actions">
+            {next && (
+              <button type="button" className="adm-btn small" disabled={busyId === o.id} onClick={() => setStatus(o, next)}>
+                Mark {orderStatusLabels[next].toLowerCase()}
+              </button>
+            )}
+            <Link className="adm-icon-btn" title="View order" aria-label={`View order ${o.id}`} to={`/admin/orders/${o.id}`}><Eye size={16} /></Link>
+            <Link className="adm-icon-btn" title="Invoice" aria-label={`Invoice for order ${o.id}`} to={`/admin/orders/${o.id}/invoice`}><FileText size={16} /></Link>
+            {allowedStatuses(o.status).includes("cancelled") && (
+              <button type="button" className="adm-icon-btn danger" title="Cancel order" aria-label={`Cancel order ${o.id}`} disabled={busyId === o.id} onClick={() => setStatus(o, "cancelled")}><XCircle size={16} /></button>
+            )}
+          </div>
+        );
+      },
+    },
+  ];
 
   return (
     <>
-      <div className="adm-top">
-        <h1>Orders</h1>
-        <select className="adm-inline-input" value={filter} onChange={(e) => setFilter(e.target.value)}>
-          <option value="all">All orders</option>
-          {["placed", "confirmed", "shipped", "delivered", "cancelled", "returned"].map((s) => (
-            <option key={s} value={s}>{s}</option>
-          ))}
-        </select>
-      </div>
-      {error && <p className="adm-error">{error}</p>}
+      <PageHeader title={titles[filter] || `${orderStatusLabels[filter] || ""} Orders`} crumbs={[["Orders", "/admin/orders"]]} subtitle="Confirm, ship and track customer orders." />
 
-      <div className="adm-panel adm-table-wrap">
-        <table className="adm-table">
-          <thead>
-            <tr><th>#</th><th>Customer</th><th>Items</th><th>Total</th><th>Payment</th><th>Date</th><th>Status</th><th>Actions</th></tr>
-          </thead>
-          <tbody>
-            {shown.map((order) => (
-              <tr key={order.id}>
-                <td>{order.id}</td>
-                <td>
-                  {order.customer_name}
-                  <div className="adm-note">{order.customer_email}</div>
-                  <div className="adm-note">{order.address}</div>
-                </td>
-                <td>{order.items.map((item) => <div key={item.name}>{item.quantity} × {item.name}</div>)}</td>
-                <td>{rupees(order.total)}</td>
-                <td>{order.payment_method === "razorpay" ? "Online" : "Cash on delivery"}<div className="adm-note">{order.payment_status}</div></td>
-                <td>{new Date(order.created_at).toLocaleDateString("en-IN")}</td>
-                <td><span className={`adm-badge ${order.status}`}>{order.status}</span></td>
-                <td>
-                  <div className="adm-actions">
-                    <Link to={`/admin/orders/${order.id}/invoice`} className="adm-btn">Invoice</Link>
-                    {nextSteps[order.status].map(([label, status]) => (
-                      <button key={status} type="button" className="adm-btn primary" onClick={() => setStatus(order, status)}>{label}</button>
-                    ))}
-                    {(order.status === "placed" || order.status === "confirmed" || order.status === "shipped") && (
-                      <button type="button" className="adm-btn danger" onClick={() => setStatus(order, "cancelled")}>Cancel</button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {shown.length === 0 && <p className="adm-empty">No orders.</p>}
+      <div className="adm-card">
+        <div className="adm-tabs" role="group" aria-label="Filter by status">
+          {tabs.map(([value, label]) => (
+            <button key={value} type="button" className={filter === value ? "active" : ""} aria-pressed={filter === value}
+              onClick={() => setParams(value === "all" ? {} : { status: value })}>
+              {label} <span>{value === "all" ? matching.length : matching.filter((o) => o.status === value).length}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="adm-toolbar">
+          <SearchBar value={search} onChange={setSearch} placeholder="Search by order ID, name or email" />
+          <label className="adm-filter"><span>From</span><input type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} /></label>
+          <label className="adm-filter"><span>To</span><input type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} /></label>
+          {(search || from || to) && <button type="button" className="adm-btn ghost" onClick={() => { setSearch(""); setFrom(""); setTo(""); }}>Reset</button>}
+        </div>
+
+        <DataTable
+          columns={columns} rows={shown} loading={loading} error={error} onRetry={reload}
+          resetKey={`${filter}|${search}|${from}|${to}`}
+          empty={<EmptyState icon={ShoppingCart} title="No orders found" message={orders.length ? "Try a different search, date or status." : "Orders appear here when customers buy something."} />}
+        />
       </div>
     </>
   );

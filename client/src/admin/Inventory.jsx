@@ -1,130 +1,183 @@
-// /admin/inventory -- stock for each size + color of a product.
-// Example:  T-Shirt | M | Black | 25
-import React, { useEffect, useState } from "react";
+// /admin/inventory -- stock for each size + color.     Example:  T-Shirt | M | Black | 25
+// /admin/inventory/low-stock -- products that are running out.
+import React, { useState } from "react";
+import { Link } from "react-router-dom";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { Boxes, Check, Pencil, Trash2, X } from "lucide-react";
 import api, { errorMessage } from "../api";
+import { useApi } from "./lib/useApi";
+import { applyServerErrors, stockSchema } from "./lib/schemas";
+import { sku } from "./lib/format";
+import { getLowStockLimit } from "./lib/settings";
+import PageHeader from "./components/PageHeader";
+import DataTable from "./components/DataTable";
+import SearchBar from "./components/SearchBar";
+import FormInput from "./components/FormInput";
+import FormSelect from "./components/FormSelect";
+import StatusBadge from "./components/StatusBadge";
+import EmptyState from "./components/EmptyState";
+import LoadingSpinner from "./components/LoadingSpinner";
+import { useToast } from "./components/ToastNotification";
+import { useConfirm } from "./components/ConfirmationModal";
 
-const LOW_STOCK = 10; // rows below this number are highlighted
+function stockBadge(stock, limit) {
+  if (stock === 0) return <StatusBadge status="out" label="Out of stock" />;
+  if (stock < limit) return <StatusBadge status="low" label="Low" />;
+  return <StatusBadge status="instock" label="In stock" />;
+}
+
+export function LowStock() {
+  const { data, loading, error, reload } = useApi("/admin/products");
+  const limit = getLowStockLimit();
+  const rows = (data || []).filter((p) => p.stock < limit).sort((a, b) => a.stock - b.stock);
+
+  const columns = [
+    {
+      key: "name", header: "Product", sort: (p) => p.name,
+      render: (p) => (
+        <div className="adm-product-cell">
+          {p.image ? <img src={p.image} alt="" /> : <i><Boxes size={18} /></i>}
+          <div><Link to={`/admin/products/${p.id}/edit`}>{p.name}</Link><small>{sku(p.id)}</small></div>
+        </div>
+      ),
+    },
+    { key: "category", header: "Category", sort: (p) => p.category },
+    { key: "stock", header: "Stock", align: "right", sort: (p) => p.stock, render: (p) => p.stock },
+    { key: "level", header: "Level", render: (p) => stockBadge(p.stock, limit) },
+    { key: "actions", header: "Actions", align: "right", render: (p) => <Link className="adm-btn small" to={`/admin/products/${p.id}/edit`}>Restock</Link> },
+  ];
+
+  return (
+    <>
+      <PageHeader title="Low Stock" crumbs={[["Inventory", "/admin/inventory"]]} subtitle={`Products with fewer than ${limit} left. You can change this number in Settings.`} />
+      <div className="adm-card">
+        <DataTable columns={columns} rows={rows} loading={loading} error={error} onRetry={reload}
+          empty={<EmptyState icon={Boxes} title="Nothing is running low" message={`Every product has ${limit} or more in stock.`} />} />
+      </div>
+    </>
+  );
+}
 
 function Inventory() {
-  const [rows, setRows] = useState([]);
-  const [products, setProducts] = useState([]);
-  const [sizes, setSizes] = useState([]);
-  const [colors, setColors] = useState([]);
-  const [form, setForm] = useState({ product_id: "", size: "", color: "", stock: "" });
-  const [editingId, setEditingId] = useState(null);
-  const [editStock, setEditStock] = useState("");
-  const [error, setError] = useState("");
+  const rows = useApi("/admin/inventory");
+  const products = useApi("/admin/products");
+  const sizes = useApi("/admin/sizes");
+  const colors = useApi("/admin/colors");
+  const [search, setSearch] = useState("");
+  const [editing, setEditing] = useState(null); // { id, stock }
+  const toast = useToast();
+  const confirm = useConfirm();
+  const limit = getLowStockLimit();
 
-  function load() {
-    api.get("/admin/inventory").then((response) => setRows(response.data));
-  }
+  const { register, handleSubmit, reset, getValues, setError, formState: { errors, isSubmitting } } = useForm({
+    resolver: zodResolver(stockSchema),
+    defaultValues: { product_id: "", size: "", color: "", stock: "" },
+  });
 
-  useEffect(() => {
-    load();
-    api.get("/admin/products").then((response) => setProducts(response.data));
-    api.get("/admin/sizes").then((response) => setSizes(response.data));
-    api.get("/admin/colors").then((response) => setColors(response.data));
-  }, []);
-
-  function change(event) {
-    setForm({ ...form, [event.target.name]: event.target.value });
-  }
-
-  async function add(event) {
-    event.preventDefault();
-    setError("");
+  async function add(values) {
     try {
-      await api.post("/admin/inventory", form);
-      setForm({ ...form, stock: "" });
-      load();
+      await api.post("/admin/inventory", values);
+      toast.success("Stock saved");
+      reset({ ...getValues(), stock: "" });
+      await rows.reload();
     } catch (err) {
-      setError(errorMessage(err));
+      applyServerErrors(err, setError);
+      toast.error(errorMessage(err));
     }
   }
 
-  async function saveStock(row) {
-    setError("");
+  async function saveStock() {
+    if (!/^\d+$/.test(editing.stock)) {
+      toast.error("Stock must be a whole number, 0 or more");
+      return;
+    }
     try {
-      await api.put(`/admin/inventory/${row.id}`, { stock: editStock });
-      setEditingId(null);
-      load();
+      await api.put(`/admin/inventory/${editing.id}`, { stock: editing.stock });
+      toast.success("Stock updated");
+      setEditing(null);
+      await rows.reload();
     } catch (err) {
-      setError(errorMessage(err));
+      toast.error(errorMessage(err));
     }
   }
 
   async function remove(row) {
-    if (!window.confirm(`Remove ${row.product_name} (${row.size}, ${row.color})?`)) return;
-    await api.delete(`/admin/inventory/${row.id}`);
-    load();
+    const yes = await confirm({
+      title: "Remove stock row?",
+      message: `${row.product_name} (${row.size}, ${row.color}) will no longer be tracked separately.`,
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!yes) return;
+    try {
+      await api.delete(`/admin/inventory/${row.id}`);
+      toast.success("Removed");
+      await rows.reload();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
   }
+
+  const query = search.trim().toLowerCase();
+  const shown = (rows.data || []).filter((r) => !query || [r.product_name, r.size, r.color].some((v) => v?.toLowerCase().includes(query)));
+
+  const columns = [
+    { key: "product", header: "Product", sort: (r) => r.product_name, render: (r) => r.product_name },
+    { key: "size", header: "Size", sort: (r) => r.size },
+    { key: "color", header: "Color", sort: (r) => r.color },
+    {
+      key: "stock", header: "Stock", align: "right", sort: (r) => r.stock,
+      render: (r) => editing?.id === r.id ? (
+        <input className="adm-input adm-stock-input" type="number" min="0" autoFocus aria-label="New stock" value={editing.stock}
+          onChange={(e) => setEditing({ id: r.id, stock: e.target.value })}
+          onKeyDown={(e) => { if (e.key === "Enter") saveStock(); if (e.key === "Escape") setEditing(null); }} />
+      ) : r.stock,
+    },
+    { key: "level", header: "Level", render: (r) => stockBadge(r.stock, limit) },
+    {
+      key: "actions", header: "Actions", align: "right",
+      render: (r) => (
+        <div className="adm-row-actions">
+          {editing?.id === r.id ? (
+            <>
+              <button type="button" className="adm-icon-btn" aria-label="Save stock" title="Save" onClick={saveStock}><Check size={16} /></button>
+              <button type="button" className="adm-icon-btn" aria-label="Cancel" title="Cancel" onClick={() => setEditing(null)}><X size={16} /></button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="adm-icon-btn" aria-label="Edit stock" title="Edit stock" onClick={() => setEditing({ id: r.id, stock: String(r.stock) })}><Pencil size={16} /></button>
+              <button type="button" className="adm-icon-btn danger" aria-label="Remove" title="Remove" onClick={() => remove(r)}><Trash2 size={16} /></button>
+            </>
+          )}
+        </div>
+      ),
+    },
+  ];
 
   return (
     <>
-      <h1>Inventory</h1>
+      <PageHeader title="Stock Management" crumbs={[["Inventory", "/admin/inventory"]]} subtitle="Track stock for each size and color." />
 
-      <form className="adm-add-row" onSubmit={add}>
-        <select name="product_id" value={form.product_id} onChange={change} required>
-          <option value="">Product...</option>
-          {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-        <select name="size" value={form.size} onChange={change} required>
-          <option value="">Size...</option>
-          {sizes.map((s) => <option key={s.id}>{s.name}</option>)}
-        </select>
-        <select name="color" value={form.color} onChange={change} required>
-          <option value="">Color...</option>
-          {colors.map((c) => <option key={c.id}>{c.name}</option>)}
-        </select>
-        <input name="stock" type="number" min="0" placeholder="Stock" value={form.stock} onChange={change} required />
-        <button type="submit" className="adm-btn primary">Add / update</button>
-      </form>
-      <p className="adm-note">
-        Adding a size + color that already exists updates its stock. A product's total stock is the sum of its rows.
-      </p>
-      {error && <p className="adm-error">{error}</p>}
+      <section className="adm-card adm-form-section">
+        <h2>Add or update stock</h2>
+        <p className="adm-hint">Adding a size + color that already exists updates its stock. A product's total stock is the sum of its rows.</p>
+        <form onSubmit={handleSubmit(add)} noValidate className="adm-row-form">
+          <FormSelect label="Product" required placeholder="Select a product" error={errors.product_id?.message}
+            options={(products.data || []).map((p) => [String(p.id), p.name])} {...register("product_id")} />
+          <FormSelect label="Size" required placeholder="Select" error={errors.size?.message} options={(sizes.data || []).map((s) => s.name)} {...register("size")} />
+          <FormSelect label="Color" required placeholder="Select" error={errors.color?.message} options={(colors.data || []).map((c) => c.name)} {...register("color")} />
+          <FormInput label="Stock quantity" required type="number" min="0" placeholder="0" error={errors.stock?.message} {...register("stock")} />
+          <button type="submit" className="adm-btn primary" disabled={isSubmitting}>
+            {isSubmitting && <LoadingSpinner size={15} label="Saving" />} Save stock
+          </button>
+        </form>
+      </section>
 
-      <div className="adm-panel adm-table-wrap">
-        <table className="adm-table">
-          <thead>
-            <tr><th>Product</th><th>Size</th><th>Color</th><th>Stock</th><th>Actions</th></tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.id}>
-                <td>{row.product_name}</td>
-                <td>{row.size}</td>
-                <td>{row.color}</td>
-                <td>
-                  {editingId === row.id ? (
-                    <input className="adm-inline-input" type="number" min="0" style={{ width: 90 }} value={editStock} onChange={(e) => setEditStock(e.target.value)} />
-                  ) : (
-                    <>
-                      {row.stock}
-                      {row.stock < LOW_STOCK && <span className="adm-badge cancelled" style={{ marginLeft: 8 }}>low</span>}
-                    </>
-                  )}
-                </td>
-                <td>
-                  <div className="adm-actions">
-                    {editingId === row.id ? (
-                      <>
-                        <button type="button" className="adm-btn primary" onClick={() => saveStock(row)}>Save</button>
-                        <button type="button" className="adm-btn" onClick={() => setEditingId(null)}>Cancel</button>
-                      </>
-                    ) : (
-                      <>
-                        <button type="button" className="adm-btn" onClick={() => { setEditingId(row.id); setEditStock(String(row.stock)); }}>Edit</button>
-                        <button type="button" className="adm-btn danger" onClick={() => remove(row)}>Remove</button>
-                      </>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {rows.length === 0 && <p className="adm-empty">No size/color stock added yet. Products without rows use the single stock number from the Products page.</p>}
+      <div className="adm-card">
+        <div className="adm-toolbar"><SearchBar value={search} onChange={setSearch} placeholder="Search by product, size or color" /></div>
+        <DataTable columns={columns} rows={shown} loading={rows.loading} error={rows.error} onRetry={rows.reload} resetKey={search}
+          empty={<EmptyState icon={Boxes} title="No size or color stock yet" message="Products without rows use the single stock number from the product form." />} />
       </div>
     </>
   );

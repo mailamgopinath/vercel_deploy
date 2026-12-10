@@ -77,6 +77,9 @@ router.post("/login", async (req, res) => {
   if (!user || !(await bcrypt.compare(password, user.password))) {
     return res.status(401).json({ message: "Wrong email or password" });
   }
+  if (user.status === "inactive") {
+    return res.status(403).json({ message: "This account has been deactivated. Please contact the store." });
+  }
 
   setLoginCookie(req, res, user);
   res.json({

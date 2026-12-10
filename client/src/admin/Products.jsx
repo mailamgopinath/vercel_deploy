@@ -1,243 +1,225 @@
-// /admin/products -- list, add, edit, view and delete products.
-import React, { useEffect, useState } from "react";
+// /admin/products -- search, filter, sort, view, edit, delete and bulk actions.
+import React, { useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { Eye, Package, Pencil, Plus, Star, Trash2 } from "lucide-react";
 import api, { errorMessage } from "../api";
+import { useApi } from "./lib/useApi";
+import { date, rupees, sku } from "./lib/format";
+import { getLowStockLimit } from "./lib/settings";
+import PageHeader from "./components/PageHeader";
+import DataTable from "./components/DataTable";
+import SearchBar from "./components/SearchBar";
+import FilterDropdown from "./components/FilterDropdown";
+import StatusBadge from "./components/StatusBadge";
+import EmptyState from "./components/EmptyState";
+import Modal from "./components/Modal";
+import { useToast } from "./components/ToastNotification";
+import { useConfirm } from "./components/ConfirmationModal";
 
-const rupees = (n) => `₹${Number(n).toLocaleString("en-IN")}`;
-
-// What the form looks like when empty.
-const emptyForm = {
-  name: "", category: "", sub_category: "", brand: "", description: "",
-  old_price: "", discount: "0", stock: "", size: "", color: "", status: "active", image_url: "",
+const sorts = {
+  newest: (a, b) => b.id - a.id,
+  oldest: (a, b) => a.id - b.id,
+  name: (a, b) => a.name.localeCompare(b.name),
+  priceLow: (a, b) => a.price - b.price,
+  priceHigh: (a, b) => b.price - a.price,
+  stockLow: (a, b) => a.stock - b.stock,
 };
 
+function imageList(product) {
+  try {
+    const list = JSON.parse(product.images || "[]");
+    if (list.length) return list;
+  } catch { /* old data: use the main picture */ }
+  return product.image ? [product.image] : [];
+}
+
 function Products() {
-  const [products, setProducts] = useState([]);
-  const [lists, setLists] = useState({ categories: [], brands: [], sizes: [], colors: [] });
-  const [form, setForm] = useState(null);         // null = form hidden
-  const [editingId, setEditingId] = useState(null); // null = adding a new product
-  const [files, setFiles] = useState([]);         // pictures chosen in the form
-  const [viewing, setViewing] = useState(null);   // product shown in the "view" box
-  const [error, setError] = useState("");
+  const { data, loading, error, reload } = useApi("/admin/products");
+  const [params, setParams] = useSearchParams();
+  const search = params.get("q") || "";
+  const [category, setCategory] = useState("all");
+  const [availability, setAvailability] = useState("all");
+  const [sort, setSort] = useState("newest");
+  const [selected, setSelected] = useState([]);
+  const [viewing, setViewing] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const confirm = useConfirm();
 
-  // Load products + the drop-down lists when the page opens.
-  useEffect(() => {
-    loadProducts();
-    for (const name of ["categories", "brands", "sizes", "colors"]) {
-      api.get(`/admin/${name}`).then((response) => {
-        setLists((current) => ({ ...current, [name]: response.data }));
-      });
-    }
-  }, []);
+  const products = data || [];
+  const limit = getLowStockLimit();
+  const categories = [...new Set(products.map((p) => p.category))].sort();
 
-  function loadProducts() {
-    api.get("/admin/products").then((response) => setProducts(response.data));
-  }
-
-  // Update one field of the form.
-  function change(event) {
-    setForm({ ...form, [event.target.name]: event.target.value });
-  }
-
-  function openAdd() {
-    setEditingId(null);
-    setForm(emptyForm);
-    setFiles([]);
-    setError("");
-  }
-
-  function openEdit(product) {
-    setEditingId(product.id);
-    setForm({
-      name: product.name,
-      category: product.category || "",
-      sub_category: product.sub_category || "",
-      brand: product.brand || "",
-      description: product.description || "",
-      old_price: String(product.old_price || product.price),
-      discount: String(product.discount || 0),
-      stock: String(product.stock),
-      size: product.size || "",
-      color: product.color || "",
-      status: product.status,
-      image_url: product.image || "",
-    });
-    setFiles([]);
-    setError("");
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }
-
-  async function save(event) {
-    event.preventDefault();
-    setError("");
-
-    // Pictures need "FormData" (a form that can carry files).
-    const data = new FormData();
-    for (const key in form) data.append(key, form[key]);
-    for (const file of files) data.append("images", file);
-
-    try {
-      if (editingId) {
-        await api.put(`/admin/products/${editingId}`, data);
-      } else {
-        await api.post("/admin/products", data);
-      }
-      setForm(null);
-      loadProducts();
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }
+  const query = search.trim().toLowerCase();
+  const shown = products
+    .filter((p) => !query || [p.name, p.brand, sku(p.id)].some((v) => v?.toLowerCase().includes(query)))
+    .filter((p) => category === "all" || p.category === category)
+    .filter((p) => {
+      if (availability === "in") return p.stock >= limit;
+      if (availability === "low") return p.stock > 0 && p.stock < limit;
+      if (availability === "out") return p.stock === 0;
+      if (availability === "active" || availability === "inactive") return p.status === availability;
+      return true;
+    })
+    .sort(sorts[sort]);
 
   async function remove(product) {
-    if (!window.confirm(`Delete "${product.name}"?`)) return;
+    const yes = await confirm({
+      title: "Delete product?",
+      message: `"${product.name}" will be removed permanently.`,
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!yes) return;
     try {
       await api.delete(`/admin/products/${product.id}`);
-      loadProducts();
+      setSelected((ids) => ids.filter((id) => id !== product.id));
+      toast.success("Product deleted");
+      reload();
     } catch (err) {
-      alert(errorMessage(err));
+      toast.error(errorMessage(err));
     }
   }
 
-  // The selling price shown live while typing.
-  const sellingPrice = form
-    ? Math.round(Number(form.old_price || 0) * (1 - Number(form.discount || 0) / 100))
-    : 0;
+  async function bulkStatus(status) {
+    setBusy(true);
+    try {
+      await api.put("/admin/products/bulk-status", { ids: selected, status });
+      toast.success(`${selected.length} product(s) set to ${status}`);
+      setSelected([]);
+      await reload();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
-  // Sub categories of the chosen category.
-  const mainCategory = lists.categories.find((c) => c.name === form?.category);
-  const subCategories = lists.categories.filter((c) => mainCategory && c.parent_id === mainCategory.id);
+  async function bulkDelete() {
+    const yes = await confirm({
+      title: `Delete ${selected.length} product(s)?`,
+      message: "This can't be undone. Products that appear in past orders will be kept.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!yes) return;
+    setBusy(true);
+    const failed = [];
+    for (const id of selected) {
+      try {
+        await api.delete(`/admin/products/${id}`);
+      } catch {
+        failed.push(id);
+      }
+    }
+    const deleted = selected.length - failed.length;
+    if (deleted) toast.success(`${deleted} product(s) deleted`);
+    if (failed.length) toast.error(`${failed.length} couldn't be deleted (they are in past orders). Set them to Inactive instead.`);
+    setSelected(failed);
+    await reload();
+    setBusy(false);
+  }
+
+  const columns = [
+    {
+      key: "name", header: "Product", sort: (p) => p.name,
+      render: (p) => (
+        <div className="adm-product-cell">
+          {p.image ? <img src={p.image} alt="" loading="lazy" /> : <i><Package size={18} /></i>}
+          <div>
+            <Link to={`/admin/products/${p.id}/edit`}>{p.name}</Link>
+            <small>
+              {p.brand || "No brand"}
+              {Boolean(p.featured) && <span className="adm-featured"><Star size={11} /> Featured</span>}
+            </small>
+          </div>
+        </div>
+      ),
+    },
+    { key: "sku", header: "SKU", sort: (p) => p.id, render: (p) => <code>{sku(p.id)}</code> },
+    { key: "category", header: "Category", sort: (p) => p.category, render: (p) => <>{p.category}{p.sub_category && <small className="adm-sub">{p.sub_category}</small>}</> },
+    {
+      key: "price", header: "Price", align: "right", sort: (p) => p.price,
+      render: (p) => <>{rupees(p.price)}{p.discount > 0 && <small className="adm-sub"><s>{rupees(p.old_price)}</s></small>}</>,
+    },
+    {
+      key: "stock", header: "Stock", align: "right", sort: (p) => p.stock,
+      render: (p) => p.stock === 0 ? <StatusBadge status="out" label="Out of stock" /> : p.stock < limit ? <StatusBadge status="low" label={`${p.stock} low`} /> : p.stock,
+    },
+    { key: "status", header: "Status", sort: (p) => p.status, render: (p) => <StatusBadge status={p.status} label={p.status === "active" ? "Active" : "Inactive"} /> },
+    { key: "created", header: "Created", sort: (p) => new Date(p.created_at).getTime(), render: (p) => <span className="nowrap">{date(p.created_at)}</span> },
+    {
+      key: "actions", header: "Actions", align: "right",
+      render: (p) => (
+        <div className="adm-row-actions">
+          <button type="button" className="adm-icon-btn" title="View" aria-label={`View ${p.name}`} onClick={() => setViewing(p)}><Eye size={16} /></button>
+          <Link className="adm-icon-btn" title="Edit" aria-label={`Edit ${p.name}`} to={`/admin/products/${p.id}/edit`}><Pencil size={16} /></Link>
+          <button type="button" className="adm-icon-btn danger" title="Delete" aria-label={`Delete ${p.name}`} onClick={() => remove(p)}><Trash2 size={16} /></button>
+        </div>
+      ),
+    },
+  ];
 
   return (
     <>
-      <div className="adm-top">
-        <h1>Products</h1>
-        <button type="button" className="adm-btn primary" onClick={openAdd}>+ Add product</button>
-      </div>
+      <PageHeader
+        title="All Products"
+        crumbs={[["Products", "/admin/products"]]}
+        subtitle={data ? `${products.length} products in your store` : ""}
+        actions={<Link to="/admin/products/new" className="adm-btn primary"><Plus size={16} /> Add product</Link>}
+      />
 
-      {/* ---------- add / edit form ---------- */}
-      {form && (
-        <form className="adm-panel adm-form" onSubmit={save}>
-          <h2 className="wide">{editingId ? "Edit product" : "Add product"}</h2>
-          {error && <p className="adm-error wide">{error}</p>}
-
-          <label>Product name
-            <input name="name" value={form.name} onChange={change} required />
-          </label>
-          <label>Category
-            <select name="category" value={form.category} onChange={change} required>
-              <option value="">Select...</option>
-              {lists.categories.filter((c) => !c.parent_id).map((c) => <option key={c.id}>{c.name}</option>)}
-            </select>
-          </label>
-          <label>Sub category
-            <select name="sub_category" value={form.sub_category} onChange={change}>
-              <option value="">None</option>
-              {subCategories.map((c) => <option key={c.id}>{c.name}</option>)}
-            </select>
-          </label>
-          <label>Brand
-            <select name="brand" value={form.brand} onChange={change}>
-              <option value="">None</option>
-              {lists.brands.map((b) => <option key={b.id}>{b.name}</option>)}
-            </select>
-          </label>
-          <label>Price (MRP, ₹)
-            <input name="old_price" type="number" min="1" value={form.old_price} onChange={change} required />
-          </label>
-          <label>Discount (%)
-            <input name="discount" type="number" min="0" max="90" value={form.discount} onChange={change} />
-            <span className="adm-note">Customers pay {rupees(sellingPrice)}</span>
-          </label>
-          <label>Stock
-            <input name="stock" type="number" min="0" value={form.stock} onChange={change} required />
-          </label>
-          <label>Size
-            <select name="size" value={form.size} onChange={change}>
-              <option value="">None</option>
-              {lists.sizes.map((s) => <option key={s.id}>{s.name}</option>)}
-            </select>
-          </label>
-          <label>Color
-            <select name="color" value={form.color} onChange={change}>
-              <option value="">None</option>
-              {lists.colors.map((c) => <option key={c.id}>{c.name}</option>)}
-            </select>
-          </label>
-          <label>Status
-            <select name="status" value={form.status} onChange={change}>
-              <option value="active">Active (shown in shop)</option>
-              <option value="inactive">Inactive (hidden)</option>
-            </select>
-          </label>
-          <label className="wide">Description
-            <textarea name="description" rows={3} value={form.description} onChange={change} />
-          </label>
-          <label>Images (up to 5)
-            <input type="file" accept="image/*" multiple onChange={(e) => setFiles([...e.target.files].slice(0, 5))} />
-            <span className="adm-note">{files.length ? `${files.length} file(s) chosen` : "Leave empty to keep the current image"}</span>
-          </label>
-          <label>...or image web address
-            <input name="image_url" value={form.image_url} onChange={change} placeholder="https://..." />
-          </label>
-
-          <div className="adm-form-actions">
-            <button type="submit" className="adm-btn primary">Save</button>
-            <button type="button" className="adm-btn" onClick={() => setForm(null)}>Cancel</button>
-          </div>
-        </form>
-      )}
-
-      {/* ---------- view box ---------- */}
-      {viewing && (
-        <div className="adm-panel">
-          <div className="adm-top">
-            <h2>{viewing.name}</h2>
-            <button type="button" className="adm-btn" onClick={() => setViewing(null)}>Close</button>
-          </div>
-          <p>{viewing.description || "No description."}</p>
-          <p className="adm-note">
-            {viewing.category}{viewing.sub_category && ` › ${viewing.sub_category}`} · {viewing.brand || "No brand"} ·
-            Size {viewing.size || "-"} · {viewing.color || "-"} · Stock {viewing.stock}
-          </p>
-          <div className="adm-actions">
-            {JSON.parse(viewing.images || "[]").map((src) => (
-              <img key={src} src={src} alt="" style={{ height: 120, borderRadius: 8 }} />
-            ))}
-          </div>
+      <div className="adm-card">
+        <div className="adm-toolbar">
+          <SearchBar value={search} onChange={(v) => setParams(v ? { q: v } : {}, { replace: true })} placeholder="Search by name, SKU or brand" />
+          <FilterDropdown label="Category" value={category} onChange={setCategory} options={[["all", "All"], ...categories.map((c) => [c, c])]} />
+          <FilterDropdown label="Availability" value={availability} onChange={setAvailability}
+            options={[["all", "All"], ["in", "In stock"], ["low", "Low stock"], ["out", "Out of stock"], ["active", "Active"], ["inactive", "Inactive"]]} />
+          <FilterDropdown label="Sort" value={sort} onChange={setSort}
+            options={[["newest", "Newest"], ["oldest", "Oldest"], ["name", "Name A–Z"], ["priceLow", "Price: low to high"], ["priceHigh", "Price: high to low"], ["stockLow", "Lowest stock"]]} />
         </div>
-      )}
 
-      {/* ---------- product table ---------- */}
-      <div className="adm-panel adm-table-wrap">
-        <table className="adm-table">
-          <thead>
-            <tr>
-              <th></th><th>Name</th><th>Category</th><th>Brand</th><th>Price</th><th>Stock</th><th>Status</th><th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {products.map((p) => (
-              <tr key={p.id}>
-                <td>{p.image && <img src={p.image} alt="" />}</td>
-                <td>{p.name}</td>
-                <td>{p.category}{p.sub_category && ` › ${p.sub_category}`}</td>
-                <td>{p.brand}</td>
-                <td>{rupees(p.price)}{p.discount > 0 && <span className="adm-note"> ({p.discount}% off)</span>}</td>
-                <td>{p.stock}</td>
-                <td><span className={`adm-badge ${p.status}`}>{p.status}</span></td>
-                <td>
-                  <div className="adm-actions">
-                    <button type="button" className="adm-btn" onClick={() => setViewing(p)}>View</button>
-                    <button type="button" className="adm-btn" onClick={() => openEdit(p)}>Edit</button>
-                    <button type="button" className="adm-btn danger" onClick={() => remove(p)}>Delete</button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {products.length === 0 && <p className="adm-empty">No products yet.</p>}
+        {selected.length > 0 && (
+          <div className="adm-bulk" role="region" aria-label="Bulk actions">
+            <strong>{selected.length} selected</strong>
+            <button type="button" className="adm-btn small" disabled={busy} onClick={() => bulkStatus("active")}>Set active</button>
+            <button type="button" className="adm-btn small" disabled={busy} onClick={() => bulkStatus("inactive")}>Set inactive</button>
+            <button type="button" className="adm-btn small danger" disabled={busy} onClick={bulkDelete}>Delete</button>
+            <button type="button" className="adm-btn small ghost" disabled={busy} onClick={() => setSelected([])}>Clear</button>
+          </div>
+        )}
+
+        <DataTable
+          columns={columns} rows={shown} loading={loading} error={error} onRetry={reload}
+          selected={selected} onSelect={setSelected} resetKey={`${search}|${category}|${availability}|${sort}`}
+          empty={products.length === 0
+            ? <EmptyState icon={Package} title="No products yet" message="Add your first product to start selling." action={<Link to="/admin/products/new" className="adm-btn primary">Add product</Link>} />
+            : <EmptyState title="No products match" message="Try a different search or filter." />}
+        />
       </div>
+
+      {viewing && (
+        <Modal title={viewing.name} onClose={() => setViewing(null)}>
+          {imageList(viewing).length > 0 && (
+            <div className="adm-gallery">{imageList(viewing).map((src) => <img key={src} src={src} alt={viewing.name} />)}</div>
+          )}
+          <p className="adm-modal-text">{viewing.description || "No description."}</p>
+          <dl className="adm-details">
+            <div><dt>SKU</dt><dd>{sku(viewing.id)}</dd></div>
+            <div><dt>Category</dt><dd>{viewing.category}{viewing.sub_category && ` › ${viewing.sub_category}`}</dd></div>
+            <div><dt>Brand</dt><dd>{viewing.brand || "—"}</dd></div>
+            <div><dt>Price</dt><dd>{rupees(viewing.price)}{viewing.discount > 0 && ` (${viewing.discount}% off ${rupees(viewing.old_price)})`}</dd></div>
+            <div><dt>Stock</dt><dd>{viewing.stock}</dd></div>
+            <div><dt>Size / Color</dt><dd>{[viewing.size, viewing.color].filter(Boolean).join(" / ") || "—"}</dd></div>
+            <div><dt>Status</dt><dd>{viewing.status === "active" ? "Active" : "Inactive"}</dd></div>
+            <div><dt>Rating</dt><dd>{Number(viewing.rating)} / 5</dd></div>
+          </dl>
+          <div className="adm-modal-actions">
+            <button type="button" className="adm-btn" onClick={() => setViewing(null)}>Close</button>
+            <Link className="adm-btn primary" to={`/admin/products/${viewing.id}/edit`}>Edit product</Link>
+          </div>
+        </Modal>
+      )}
     </>
   );
 }

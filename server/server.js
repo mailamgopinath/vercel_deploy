@@ -72,6 +72,14 @@ app.get("/", (req, res) => {
 // ---- Error handler ----
 // If any route crashes unexpectedly, we land here instead of the server dying.
 app.use((error, req, res, next) => {
+  // A picture that is too big, too many pictures, or the wrong file type.
+  if (error.name === "MulterError") {
+    const message = error.code === "LIMIT_FILE_SIZE" ? "Each picture must be 5 MB or smaller" : "Too many pictures (5 at most)";
+    return res.status(400).json({ message, errors: { images: message } });
+  }
+  if (error.code === "BAD_IMAGE") {
+    return res.status(400).json({ message: error.message, errors: { images: error.message } });
+  }
   console.error(error);
   res.status(500).json({ message: "Something went wrong on the server" });
 });
@@ -80,7 +88,13 @@ app.use((error, req, res, next) => {
 const { releaseStaleOrders } = require("./utils/unpaidOrders");
 setInterval(() => releaseStaleOrders().catch((error) => console.error("Cleanup failed:", error.message)), 10 * 60 * 1000);
 
+// Add any missing database columns, then start listening.
+const { migrate } = require("./utils/migrate");
 const port = process.env.PORT || 5000;
-app.listen(port, () => {
-  console.log(`Server running at http://localhost:${port}`);
-});
+migrate(require("./db"))
+  .catch((error) => console.error("Database update failed:", error.message))
+  .finally(() => {
+    app.listen(port, () => {
+      console.log(`Server running at http://localhost:${port}`);
+    });
+  });

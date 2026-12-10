@@ -6,6 +6,7 @@ require("dotenv").config();
 const fs = require("fs");
 const mysql = require("mysql2/promise");
 const bcrypt = require("bcrypt");
+const { migrate } = require("./utils/migrate");
 
 const img = (id) => `https://images.unsplash.com/${id}?auto=format&fit=crop&w=800&q=82`;
 
@@ -149,6 +150,7 @@ async function setup() {
   for (const [table, column, definition] of newColumns) {
     await addColumnIfMissing(connection, table, column, definition);
   }
+  await migrate(connection);
   for (const [table, name, columns] of indexes) {
     await addIndexIfMissing(connection, table, name, columns);
   }
