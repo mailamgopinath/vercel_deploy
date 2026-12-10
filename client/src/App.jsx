@@ -1,4 +1,4 @@
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import "./index.css";
 import "./App.css";
 import "./theme.css";
@@ -13,19 +13,26 @@ import Cart from "./pages/Cart";
 import Wishlist from "./pages/Wishlist";
 import Login from "./pages/Login";
 import MyOrders from "./pages/MyOrders";
-import AdminLayout from "./admin/AdminLayout";
-import Dashboard from "./admin/Dashboard";
-import AdminProducts from "./admin/Products";
-import Lists from "./admin/Lists";
-import AdminOrders from "./admin/Orders";
-import Customers from "./admin/Customers";
-import Inventory from "./admin/Inventory";
-import Coupons from "./admin/Coupons";
-import Banners from "./admin/Banners";
-import AdminReviews from "./admin/Reviews";
-import Returns from "./admin/Returns";
-import Reports from "./admin/Reports";
-import Invoice from "./admin/Invoice";
+// The admin panel is loaded only when someone opens it, so the shop stays fast.
+const AdminLayout = lazy(() => import("./admin/AdminLayout"));
+const Dashboard = lazy(() => import("./admin/Dashboard"));
+const AdminProducts = lazy(() => import("./admin/Products"));
+const ProductForm = lazy(() => import("./admin/ProductForm"));
+const Lists = lazy(() => import("./admin/Lists"));
+const AdminOrders = lazy(() => import("./admin/Orders"));
+const OrderDetails = lazy(() => import("./admin/OrderDetails"));
+const Invoice = lazy(() => import("./admin/Invoice"));
+const Customers = lazy(() => import("./admin/Customers"));
+const CustomerDetails = lazy(() => import("./admin/CustomerDetails"));
+const Inventory = lazy(() => import("./admin/Inventory"));
+const LowStock = lazy(() => import("./admin/Inventory").then((m) => ({ default: m.LowStock })));
+const Payments = lazy(() => import("./admin/Payments"));
+const Returns = lazy(() => import("./admin/Returns"));
+const Coupons = lazy(() => import("./admin/Coupons"));
+const Banners = lazy(() => import("./admin/Banners"));
+const AdminReviews = lazy(() => import("./admin/Reviews"));
+const Reports = lazy(() => import("./admin/Reports"));
+const Settings = lazy(() => import("./admin/Settings"));
 import { CartProvider } from "./CartContext";
 import { AuthProvider } from "./AuthContext";
 import { WishlistProvider } from "./WishlistContext";
@@ -40,23 +47,30 @@ function App() {
                     <Route path="/login" element={<Login />} />
 
                     {/* Admin panel: every page below shows inside AdminLayout's sidebar */}
-                    <Route path="/admin" element={<AdminLayout />}>
+                    <Route path="/admin" element={<Suspense fallback={null}><AdminLayout /></Suspense>}>
                         <Route index element={<Navigate to="dashboard" replace />} />
                         <Route path="dashboard" element={<Dashboard />} />
                         <Route path="products" element={<AdminProducts />} />
-                        <Route path="categories" element={<Lists title="Categories" endpoint="categories" withParent />} />
-                        <Route path="brands" element={<Lists title="Brands" endpoint="brands" />} />
-                        <Route path="sizes" element={<Lists title="Sizes" endpoint="sizes" />} />
-                        <Route path="colors" element={<Lists title="Colors" endpoint="colors" />} />
+                        <Route path="products/new" element={<ProductForm />} />
+                        <Route path="products/:id/edit" element={<ProductForm />} />
+                        <Route path="categories" element={<Lists title="Categories" endpoint="categories" singular="category" withParent />} />
+                        <Route path="brands" element={<Lists title="Brands" endpoint="brands" singular="brand" />} />
+                        <Route path="sizes" element={<Lists title="Sizes" endpoint="sizes" singular="size" />} />
+                        <Route path="colors" element={<Lists title="Colors" endpoint="colors" singular="color" />} />
                         <Route path="orders" element={<AdminOrders />} />
+                        <Route path="orders/:id" element={<OrderDetails />} />
                         <Route path="orders/:id/invoice" element={<Invoice />} />
                         <Route path="customers" element={<Customers />} />
+                        <Route path="customers/:id" element={<CustomerDetails />} />
                         <Route path="inventory" element={<Inventory />} />
+                        <Route path="inventory/low-stock" element={<LowStock />} />
+                        <Route path="payments" element={<Payments />} />
                         <Route path="returns" element={<Returns />} />
                         <Route path="coupons" element={<Coupons />} />
                         <Route path="banners" element={<Banners />} />
                         <Route path="reviews" element={<AdminReviews />} />
                         <Route path="reports" element={<Reports />} />
+                        <Route path="settings" element={<Settings />} />
                     </Route>
 
                     <Route path="/" element={<Home />} />

@@ -1,31 +1,31 @@
-// The frame around every admin page: a sidebar on the left, the page on the right.
+// The frame around every admin page: dark sidebar, top bar, and the page itself.
 // It also keeps non-admins out.
 
-import React from "react";
-import { NavLink, Navigate, Outlet } from "react-router-dom";
+import React, { Suspense, useEffect, useState } from "react";
+import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../AuthContext";
+import Sidebar from "./components/Sidebar";
+import TopNavbar from "./components/TopNavbar";
+import { ToastProvider } from "./components/ToastNotification";
+import { ConfirmProvider } from "./components/ConfirmationModal";
+import { Skeleton } from "./components/LoadingSpinner";
 import "./admin.css";
-
-// Sidebar links. To add a new admin page later, add a line here.
-const links = [
-  ["/admin/dashboard", "Dashboard"],
-  ["/admin/products", "Products"],
-  ["/admin/categories", "Categories"],
-  ["/admin/brands", "Brands"],
-  ["/admin/sizes", "Sizes"],
-  ["/admin/colors", "Colors"],
-  ["/admin/inventory", "Inventory"],
-  ["/admin/orders", "Orders"],
-  ["/admin/returns", "Returns"],
-  ["/admin/customers", "Customers"],
-  ["/admin/coupons", "Coupons"],
-  ["/admin/banners", "Banners"],
-  ["/admin/reviews", "Reviews"],
-  ["/admin/reports", "Reports"],
-];
 
 function AdminLayout() {
   const { user, logout } = useAuth();
+  const location = useLocation();
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem("stylehub-admin-collapsed") === "1");
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  // Close the phone menu after choosing a page.
+  useEffect(() => {
+    setMobileOpen(false);
+    window.scrollTo(0, 0);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    localStorage.setItem("stylehub-admin-collapsed", collapsed ? "1" : "0");
+  }, [collapsed]);
 
   // Not logged in -> login page. Logged in but not an admin -> home page.
   // (The server also checks this, so hiding pages here is just for convenience.)
@@ -33,24 +33,28 @@ function AdminLayout() {
   if (user.role !== "admin") return <Navigate to="/" replace />;
 
   return (
-    <div className="adm-shell">
-      <nav className="adm-sidebar">
-        <h2>StyleHub Admin</h2>
-        {links.map(([to, label]) => (
-          <NavLink key={to} to={to} className={({ isActive }) => (isActive ? "active" : "")}>
-            {label}
-          </NavLink>
-        ))}
-        <div className="adm-spacer" />
-        <NavLink to="/">← View shop</NavLink>
-        <a href="/" onClick={logout}>Log out</a>
-      </nav>
-
-      <main className="adm-main">
-        {/* The page for the current address (Dashboard, Products ...) appears here */}
-        <Outlet />
-      </main>
-    </div>
+    <ToastProvider>
+      <div className={`adm-shell ${collapsed ? "collapsed" : ""}`}>
+        <Sidebar
+          collapsed={collapsed}
+          onExpand={() => setCollapsed(false)}
+          mobileOpen={mobileOpen}
+          onClose={() => setMobileOpen(false)}
+          onLogout={logout}
+        />
+        <div className="adm-body">
+          <TopNavbar user={user} onMenu={() => setMobileOpen(true)} onCollapse={() => setCollapsed((c) => !c)} />
+          <main className="adm-main">
+            <ConfirmProvider>
+              <Suspense fallback={<Skeleton rows={6} height={40} />}>
+                {/* The page for the current address (Dashboard, Products ...) appears here */}
+                <Outlet />
+              </Suspense>
+            </ConfirmProvider>
+          </main>
+        </div>
+      </div>
+    </ToastProvider>
   );
 }
 

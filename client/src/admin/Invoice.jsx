@@ -1,67 +1,68 @@
-// /admin/orders/:id/invoice -- a printable invoice. Click "Print" to print or save as PDF.
-import React, { useEffect, useState } from "react";
+// /admin/orders/:id/invoice -- a printable invoice. "Save as PDF" uses the browser's print window.
+import React from "react";
 import { Link, useParams } from "react-router-dom";
-import api, { errorMessage } from "../api";
-
-const rupees = (n) => `₹${Number(n).toLocaleString("en-IN")}`;
+import { ArrowLeft, Printer } from "lucide-react";
+import { useApi } from "./lib/useApi";
+import { date, paymentMethod, rupees } from "./lib/format";
+import StatusBadge from "./components/StatusBadge";
+import { ErrorState } from "./components/EmptyState";
+import { Skeleton } from "./components/LoadingSpinner";
 
 function Invoice() {
   const { id } = useParams();
-  const [order, setOrder] = useState(null);
-  const [error, setError] = useState("");
+  const { data: order, loading, error, reload } = useApi(`/admin/orders/${id}`);
 
-  useEffect(() => {
-    api.get(`/admin/orders/${id}`)
-      .then((response) => setOrder(response.data))
-      .catch((err) => setError(errorMessage(err)));
-  }, [id]);
-
-  if (error) return <p className="adm-error">{error}</p>;
-  if (!order) return <p>Loading...</p>;
+  if (error) return <div className="adm-card"><ErrorState message={error} onRetry={reload} /></div>;
+  if (loading || !order) return <div className="adm-card adm-pad"><Skeleton rows={8} height={28} /></div>;
 
   return (
     <>
-      <div className="adm-top adm-no-print">
-        <Link to="/admin/orders" className="adm-btn">← Back to orders</Link>
-        <button type="button" className="adm-btn primary" onClick={() => window.print()}>Print / save as PDF</button>
+      <div className="adm-title-row adm-no-print adm-invoice-bar">
+        <Link to={`/admin/orders/${order.id}`} className="adm-btn"><ArrowLeft size={16} /> Back to order</Link>
+        <button type="button" className="adm-btn primary" onClick={() => window.print()}><Printer size={16} /> Print / save as PDF</button>
       </div>
 
-      <div className="adm-panel adm-invoice">
-        <div className="adm-top">
+      <div className="adm-card adm-invoice">
+        <div className="adm-title-row">
           <div>
             <h1>INVOICE</h1>
-            <p className="adm-note">StyleHub</p>
+            <p>StyleHub</p>
           </div>
-          <div style={{ textAlign: "right" }}>
+          <div className="right">
             <strong>Invoice #{order.id}</strong>
-            <p className="adm-note">{new Date(order.created_at).toLocaleDateString("en-IN")}</p>
-            <span className={`adm-badge ${order.status}`}>{order.status}</span>
+            <p>{date(order.created_at)}</p>
+            <StatusBadge status={order.status} />
           </div>
         </div>
 
-        <p><strong>Bill to</strong><br />{order.customer_name}<br />{order.customer_email}<br />{order.address}</p>
+        <div className="adm-title-row">
+          <p><strong>Bill to</strong><br />{order.customer_name}<br />{order.customer_email}<br />{order.address}</p>
+          <p className="right"><strong>Payment</strong><br />{paymentMethod(order.payment_method)}<br />Status: {order.payment_status}</p>
+        </div>
 
-        <table className="adm-table">
-          <thead>
-            <tr><th>Item</th><th>Size / Color</th><th>Price</th><th>Qty</th><th>Amount</th></tr>
-          </thead>
-          <tbody>
-            {order.items.map((item, index) => (
-              <tr key={index}>
-                <td>{item.name}</td>
-                <td>{[item.size, item.color].filter(Boolean).join(" / ") || "-"}</td>
-                <td>{rupees(item.price)}</td>
-                <td>{item.quantity}</td>
-                <td>{rupees(item.price * item.quantity)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <div className="adm-table-wrap">
+          <table className="adm-table">
+            <thead>
+              <tr><th>Item</th><th>Size / Color</th><th className="right">Price</th><th className="right">Qty</th><th className="right">Amount</th></tr>
+            </thead>
+            <tbody>
+              {order.items.map((item, index) => (
+                <tr key={index}>
+                  <td>{item.name}</td>
+                  <td>{[item.size, item.color].filter(Boolean).join(" / ") || "-"}</td>
+                  <td className="right">{rupees(item.price)}</td>
+                  <td className="right">{item.quantity}</td>
+                  <td className="right">{rupees(item.price * item.quantity)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
 
-        <div className="adm-invoice-totals">
+        <div className="adm-totals">
           <div><span>Subtotal</span><span>{rupees(order.subtotal)}</span></div>
           {order.discount > 0 && <div><span>Discount ({order.coupon_code})</span><span>−{rupees(order.discount)}</span></div>}
-          <div><span>Delivery</span><span>{order.delivery === 0 ? "Free" : rupees(order.delivery)}</span></div>
+          <div><span>Delivery</span><span>{Number(order.delivery) === 0 ? "Free" : rupees(order.delivery)}</span></div>
           <div className="total"><span>Total</span><span>{rupees(order.total)}</span></div>
         </div>
       </div>
