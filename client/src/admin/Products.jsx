@@ -1,5 +1,5 @@
 // /admin/products -- search, filter, sort, view, edit, delete and bulk actions.
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Eye, Package, Pencil, Plus, Star, Trash2 } from "lucide-react";
 import api, { errorMessage } from "../api";
@@ -35,8 +35,10 @@ function imageList(product) {
 
 function Products() {
   const { data, loading, error, reload } = useApi("/admin/products");
-  const [params, setParams] = useSearchParams();
-  const search = params.get("q") || "";
+  const [params] = useSearchParams();
+  const urlSearch = params.get("q") || ""; // set by the search box in the top bar
+  const [search, setSearch] = useState(urlSearch);
+  useEffect(() => setSearch(urlSearch), [urlSearch]);
   const [category, setCategory] = useState("all");
   const [availability, setAvailability] = useState("all");
   const [sort, setSort] = useState("newest");
@@ -171,7 +173,7 @@ function Products() {
 
       <div className="adm-card">
         <div className="adm-toolbar">
-          <SearchBar value={search} onChange={(v) => setParams(v ? { q: v } : {}, { replace: true })} placeholder="Search by name, SKU or brand" />
+          <SearchBar value={search} onChange={setSearch} placeholder="Search by name, SKU or brand" />
           <FilterDropdown label="Category" value={category} onChange={setCategory} options={[["all", "All"], ...categories.map((c) => [c, c])]} />
           <FilterDropdown label="Availability" value={availability} onChange={setAvailability}
             options={[["all", "All"], ["in", "In stock"], ["low", "Low stock"], ["out", "Out of stock"], ["active", "Active"], ["inactive", "Inactive"]]} />
